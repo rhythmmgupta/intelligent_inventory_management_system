@@ -20,7 +20,7 @@ const updateUserSchema = z.object({
 
 const createBatchSchema = z.object({
   productId: z.string().optional(),
-  sku: z.string().min(2).max(40).trim().optional(),
+  sku: z.string().min(1).max(40).trim().optional(),
   name: z.string().min(2).max(140).trim().optional(),
   category: z.string().min(2).max(80).trim().optional(),
   unit: z.enum(['units', 'kg', 'liters', 'packs', 'boxes', 'bottles', 'loaves']).optional(),
@@ -29,11 +29,13 @@ const createBatchSchema = z.object({
   leadTimeDays: z.coerce.number().int().min(1).max(60).optional(),
   nearExpiryWindowDays: z.coerce.number().int().min(1).max(90).optional(),
   shelfLifeDays: z.coerce.number().int().min(1).max(1095).optional(),
-  batchNumber: z.string().min(2).max(64).trim(),
+  seasonalTag: z.enum(['None', 'Diwali', 'Holi', 'Festive', 'Summer', 'Winter', 'Monsoon']).optional(),
+  historicalMonthlyAvg: z.coerce.number().min(0).optional().nullable(),
+  batchNumber: z.string().min(1).max(64).trim(),
   quantity: z.coerce.number().positive(),
   purchaseDate: z.string().min(8),
   expiryDate: z.string().min(8),
-  supplier: z.string().min(2).max(120).trim(),
+  supplier: z.string().min(1).max(120).trim(),
   costPrice: z.coerce.number().min(0),
   sellingPrice: z.coerce.number().min(0),
   storeLocation: z.string().min(1).max(80).trim().default('Main Shelf'),
@@ -52,6 +54,8 @@ const updateProductSchema = z.object({
   leadTimeDays: z.coerce.number().int().min(1).max(60).optional(),
   nearExpiryWindowDays: z.coerce.number().int().min(1).max(90).optional(),
   storeLocation: z.string().min(1).max(80).trim().optional(),
+  seasonalTag: z.enum(['None', 'Diwali', 'Holi', 'Festive', 'Summer', 'Winter', 'Monsoon']).optional(),
+  historicalMonthlyAvg: z.coerce.number().min(0).optional().nullable(),
 });
 
 const updateBatchSchema = z.object({
@@ -70,6 +74,19 @@ const recordSaleSchema = z.object({
   unitSellingPrice: z.coerce.number().min(0).optional(),
   wasDiscounted: z.boolean().optional(),
   saleDate: z.string().optional(),
+});
+
+const cartCheckoutSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        quantitySold: z.coerce.number().positive(),
+        unitSellingPrice: z.coerce.number().min(0).optional(),
+        wasDiscounted: z.boolean().optional(),
+      })
+    )
+    .min(1),
 });
 
 const logWasteSchema = z.object({
@@ -99,6 +116,7 @@ module.exports = {
   updateProductSchema,
   updateBatchSchema,
   recordSaleSchema,
+  cartCheckoutSchema,
   logWasteSchema,
   updateReorderStatusSchema,
   updateConfigSchema,

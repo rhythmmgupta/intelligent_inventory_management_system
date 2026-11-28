@@ -75,16 +75,30 @@ async function buildDailySalesSeries(productIds = null, lookbackDays = 180) {
   return byProduct;
 }
 
+function getSeasonalMultiplier(seasonalTag) {
+  if (['Diwali', 'Holi', 'Festive'].includes(seasonalTag)) {
+    return { mult: 1.45, note: `Festival uplift (+45% for ${seasonalTag})` };
+  }
+  if (['Summer', 'Winter', 'Monsoon'].includes(seasonalTag)) {
+    return { mult: 1.2, note: `Seasonal uplift (+20% for ${seasonalTag})` };
+  }
+  return { mult: 1.0, note: '' };
+}
+
 /**
  * Deterministic moving-average + expiry-aware FEFO forward simulation fallback.
  * Used when ML service is unreachable or a product has fewer than 14 days of history.
  */
 function computeRuleFallbackPrediction(productWithStock, dailySeries = [], storeConfig = {}) {
   const recent = dailySeries.slice(-14);
-  const avgDaily =
+  const { mult, note } = getSeasonalMultiplier(productWithStock.seasonalTag);
+  const baseDaily =
     recent.length > 0
       ? recent.reduce((acc, r) => acc + r.units_sold, 0) / recent.length
+      : productWithStock.historicalMonthlyAvg > 0
+      ? productWithStock.historicalMonthlyAvg / 30
       : Math.max(1, productWithStock.minStockThreshold / 5);
+  const avgDaily = baseDaily * mult;
 
   const stdDaily =
     recent.length > 1
@@ -171,10 +185,12 @@ function computeRuleFallbackPrediction(productWithStock, dailySeries = [], store
     recommendedReorderQuantity: recommendedReorderQty,
     predictionSource: 'rule_fallback',
     modelUsed: 'MovingAverage14dFallback',
+    predictionPeriod: 'Next 7 Days',
+    confidenceScore: recent.length > 0 || productWithStock.historicalMonthlyAvg > 0 ? 0.62 : 0.48,
     explanation:
       recent.length < 14
-        ? `Cold-start fallback: only ${recent.length} day(s) of sales history (<14 required for ML), using ${avgDaily.toFixed(2)} units/day average.`
-        : `Rule-based 14-day moving average (${avgDaily.toFixed(2)} units/day) used while ML service was bypassed or unavailable.`,
+        ? `Cold-start fallback: ${recent.length} day(s) of sales history (<14 required for ML), estimating ${avgDaily.toFixed(2)} units/day${note ? ` (${note})` : ''}.`
+        : `Rule-based 14-day moving average (${avgDaily.toFixed(2)} units/day) used while ML service was unavailable${note ? ` (${note})` : ''}.`,
     forecastHorizon: forecast7,
   };
 }
@@ -218,6 +234,8 @@ async function predictForProducts(productsWithStock, storeConfig = {}) {
         lead_time_days: item.leadTimeDays || storeConfig.defaultLeadTimeDays || 3,
         min_stock_threshold: item.minStockThreshold,
         active_usable_quantity: item.activeUsableQuantity,
+        seasonal_tag: item.seasonalTag || 'None',
+        historical_monthly_avg: item.historicalMonthlyAvg ?? null,
         batches: (item.batches || [])
           .filter((b) => b.isActiveUsable && b.remainingQuantity > 0)
           .map((b) => ({
@@ -249,6 +267,8 @@ async function predictForProducts(productsWithStock, storeConfig = {}) {
         recommendedReorderQuantity: pred.recommended_reorder_quantity,
         predictionSource: pred.prediction_source || 'ml_model',
         modelUsed: pred.model_used,
+        predictionPeriod: pred.prediction_period || 'Next 7 Days',
+        confidenceScore: pred.confidence_score ?? 0.85,
         explanation: pred.explanation,
         forecastHorizon: pred.forecast_horizon || [],
       };

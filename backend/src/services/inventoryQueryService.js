@@ -20,6 +20,7 @@ async function loadAllInventoryWithStock({
   supplier = '',
   stockStatus = '',
   expiryStatus = '',
+  seasonalTag = '',
 } = {}) {
   const [storeConfig, products, batches, wasteAgg] = await Promise.all([
     getStoreConfig(),
@@ -110,14 +111,19 @@ async function loadAllInventoryWithStock({
     if (expiryStatus === 'fresh' && (item.expiredQuantity > 0 || item.nearExpiryQuantity > 0)) {
       return false;
     }
+    if (seasonalTag && (item.seasonalTag || 'None').toLowerCase() !== seasonalTag.trim().toLowerCase()) {
+      return false;
+    }
     return true;
   });
+
+  const seasonalTags = [...new Set(allItems.map((p) => p.seasonalTag || 'None'))].sort();
 
   return {
     items: filtered,
     allItems,
     storeConfig,
-    filters: { categories, suppliers },
+    filters: { categories, suppliers, seasonalTags },
   };
 }
 

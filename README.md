@@ -1,48 +1,81 @@
-# FreshGuard — Intelligent Inventory Management & Secure Automated CI/CD Pipeline
+# FreshGuard — Intelligent Food & Sweet Shop Inventory Management System
 
 Final-Year Project implementation for:
 > *"Design and Implement a Secure, Automated CI/CD Pipeline for Deploying an Intelligent Inventory Management System to Minimize Food Waste and Prevent Stockouts in Food Retail Stores."*
 
-## Architecture
+## 1. Project Purpose
 
-- **Frontend (`frontend/`)**: React + Vite + Recharts SPA served via unprivileged Nginx (`/api` reverse proxy).
-- **Backend API (`backend/`)**: Node.js + Express + Mongoose + Zod + JWT/RBAC + FEFO stock deduction engine + rule-based waste reduction engine + Prometheus `/metrics` & `/ready`.
-- **ML Prediction Service (`ml-service/`)**: Python + FastAPI + scikit-learn (`MovingAverage7dBaseline`, `RidgeRegression`, `RandomForestRegressor`, and Stockout Risk Classifier) with expiry-aware day-by-day FEFO simulation and cold-start fallback.
-- **Database**: MongoDB 7 with persistent storage and indexed collections (`products`, `inventory_batches`, `sales_records`, `waste_logs`, `reorder_recommendations`, `ml_model_runs`, `audit_logs`, `users`, `store_configs`).
-- **CI/CD & DevSecOps**: 17-stage `Jenkinsfile` integrating Gitleaks, Jest/Vitest/pytest, SonarQube, npm/pip/OWASP dependency scanning, Docker multi-stage builds, Trivy container CVE gating, AWS EC2 deployment, DB initialization, smoke tests, and automated rollback.
+Food and sweet retail stores face simultaneous losses from perishable spoilage (expired sweets, dairy, bakery, and produce) and preventable stockouts during regular and festival periods (such as Diwali). FreshGuard tracks batch-level expiry dates, enforces First-Expire-First-Out (FEFO) consumption, isolates expired stock from active inventory, predicts future demand using machine learning, and visualizes a live **7-step Automated Inventory Pipeline** whenever products are added, updated, or checked out in a cart.
 
-## Quick Local Run (Docker Compose)
+## 2. System Architecture
+
+- **Frontend (`frontend/`):** React + Vite + Recharts SPA served via unprivileged Nginx (`/api` reverse proxy).
+- **Backend API (`backend/`):** Node.js + Express + Mongoose + Zod + JWT/RBAC (`admin`, `manager`, `staff`), FEFO stock engine, 7-step automated pipeline orchestrator, waste analytics, and Prometheus `/metrics` & `/ready`.
+- **ML Service (`ml-service/`):** Python + FastAPI + scikit-learn (`MovingAverage7dBaseline`, `RidgeRegression`, `RandomForestRegressor`, `LogisticRegression`, `RandomForestClassifier`) with expiry-aware day-by-day FEFO simulation, festival/seasonal uplift, and cold-start rule fallback.
+- **Database (`MongoDB 7`):** Collections for `users`, `store_configs`, `products`, `inventory_batches`, `sales_records`, `waste_logs`, `reorder_recommendations`, `ml_model_runs`, `pipeline_runs`, and `audit_logs`.
+- **CI/CD & DevSecOps:** 17-stage `Jenkinsfile` integrating Gitleaks, Jest/Vitest/pytest, SonarQube, npm/pip/OWASP dependency scanning, Docker multi-stage builds, Trivy container CVE gating, AWS EC2 deployment, DB initialization, smoke tests, and automated rollback.
+
+## 3. Automated Inventory Workflow & 7-Step Pipeline
+
+Whenever a product/batch is **added**, **updated**, **checked out from the Cart**, or triggered manually via **Run Pipeline**, the backend executes and persists a live `PipelineRun`:
+
+```text
+1. Product Added / Cart Checked Out
+→ 2. Inventory Record Created (MongoDB)
+→ 3. Expiry Validation (Active vs Near Expiry vs Expired)
+→ 4. Stock-Level Validation (Available Stock vs Min Threshold)
+→ 5. ML Demand Prediction (RandomForest / Fallback)
+→ 6. Inventory Status Updated (Reorder Queue Sync)
+→ 7. Recommendation Generated (Restock / Discount / Festival Uplift)
+```
+
+Each step reports a real runtime status: `Pending`, `Processing`, `Completed`, `Warning`, or `Failed`.
+
+## 4. Expiry & Stock Calculation Rules
+
+- **Calendar Date Normalization:** Expiry comparisons normalize dates to the store timezone (`STORE_TZ_OFFSET_MINUTES=330` for IST).
+- **Expired (`expiryDate < today`):** Marked `Expired`, **excluded** from `activeUsableQuantity`, blocked from FEFO sales (`409 Conflict`), and retained in `totalPhysicalQuantity` and waste analytics until disposed.
+- **Near Expiry (`today <= expiryDate <= today + windowDays`):** Default configurable window of `7` days (supports `3`, `7`, `14`, `30` days). Counted in usable stock with priority warnings (`Sell soon`, `Discount`, `Prioritize usage`).
+- **Valid / Active (`expiryDate > today + windowDays`):** Healthy usable stock.
+- **Availability Status:** Evaluated strictly on `activeUsableQuantity` vs. `minStockThreshold` (`In Stock`, `Low Stock`, `Out of Stock`).
+
+## 5. ML Model Usage & Explainability
+
+- Models are trained on historical/seeded daily sales (`sales_records`) using chronological 80/20 splits and lag/rolling features (`lag_1`, `lag_7`, `rolling_mean_7`, `rolling_mean_14`, `rolling_std_7`, `is_weekend`, `category_code`).
+- **Festival & Seasonality:** Products tagged with `Diwali`, `Holi`, or `Festive` receive an explainable `+45%` festival demand uplift; `Summer`, `Winter`, or `Monsoon` tags receive `+20%`.
+- **Honest Fallback:** If a new product has `< 14` days of sales history or the FastAPI container is unreachable, the system uses user-supplied `historicalMonthlyAvg` or a 14-day moving average and explicitly labels the output **`Rule Fallback`** (never faking ML output).
+
+## 6. Key API Endpoints
+
+| Endpoint | Purpose |
+| :--- | :--- |
+| `POST /api/auth/login` | Authenticate user and issue JWT |
+| `GET /api/inventory` | List products with active/expired/near-expiry totals & filters (`category`, `supplier`, `stockStatus`, `expiryStatus`, `seasonalTag`) |
+| `POST /api/inventory/batches` | Add product/batch and execute the 7-step automated pipeline |
+| `PATCH /api/inventory/products/:id` / `DELETE /api/inventory/products/:id` | Update or safely delete/archive product |
+| `POST /api/sales/checkout` | FEFO cart checkout + automated pipeline execution |
+| `POST /api/pipeline/run/:productId` / `GET /api/pipeline/runs` | Run or inspect 7-step pipeline executions |
+| `POST /api/demo/load-scenarios` | Refresh sweet-shop demo scenarios without restarting |
+| `GET /api/dashboard/summary` | KPIs, charts, filters, recommendations, and recent pipeline runs |
+| `POST /api/predictions/retrain` / `GET /api/predictions/metrics` | Retrain scikit-learn models & inspect MAE/RMSE/Precision/Recall/F1 |
+
+## 7. How to Run Locally
 
 ```bash
 docker compose up --build
 ```
+Open `http://localhost` and sign in with `manager@freshguard.local` / `FreshGuardDemo2026!` (configured via `SEED_USER_PASSWORD` in `docker-compose.yml`).
 
-Once healthy:
-- **Web App**: `http://localhost`
-- **Backend Health / Readiness**: `http://localhost/health` and `http://localhost/ready`
-
-### Default Seeded Demo Accounts
-- `admin@freshguard.local` (`admin`)
-- `manager@freshguard.local` (`manager`)
-- `staff@freshguard.local` (`staff`)
-
-Default local development password is set via `SEED_USER_PASSWORD` in `docker-compose.yml` (`FreshGuardDemo2026!`). Change this immediately in `.env.prod` for any cloud deployment.
-
-## Local Development & Test Commands
+## 8. How to Run Tests
 
 ```bash
-# Backend
-cd backend && npm install && npm test
-
-# ML Service
-cd ml-service && python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && pytest
-
-# Frontend
-cd frontend && npm install && npm test && npm run build
+cd backend && npm run lint && npm test
+cd frontend && npm run lint && npm test && npm run build
+cd ml-service && . .venv/bin/activate && pytest -v --cov=app
 ```
 
-## AWS EC2 Deployment Preparation
+## 9. How to Demonstrate the Complete Workflow
 
-1. Provision an EC2 instance (Ubuntu 24.04, `t3.small` or `t3.medium`), open ports `80`/`443` and restrict port `22` to your Jenkins CI server IP.
-2. Install Docker + Docker Compose plugin on EC2 and create `/opt/freshguard-inventory/.env.prod` from `.env.example` with strong random `JWT_SECRET` and `SEED_ON_EMPTY=false` (or custom `SEED_USER_PASSWORD`).
-3. Configure Jenkins Credentials (`freshguard-registry-prefix`, `freshguard-registry-creds`, `freshguard-ec2-host`, `freshguard-ec2-user`, `freshguard-ec2-ssh-key`) and SonarQube server `SonarQubeServer`.
+1. Open **Store Overview** (`http://localhost`) and click **Demo Mode: Sweet Shop Scenarios** to load Normal, Near-Expiry, Expired, Low-Stock, and Diwali Sweet (`Kaju Katli Gift Box 500g`) items and immediately inspect the 7-step pipeline.
+2. Go to **Inventory & FEFO**, click **Add Item / Batch**, enter a new sweet (e.g., `Rasgulla Tin`, `Diwali` tag, expiry date, quantity), and watch the live 7-step pipeline run automatically on save.
+3. Go to **Cart, Checkout & FEFO**, add items to the cart, click **Checkout Cart**, and watch FEFO batch deduction + the post-checkout ML pipeline update stock levels and restocking recommendations.

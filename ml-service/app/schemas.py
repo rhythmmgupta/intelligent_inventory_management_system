@@ -38,6 +38,8 @@ class ProductPredictInput(BaseModel):
     lead_time_days: int = Field(default=3, ge=1)
     min_stock_threshold: float = Field(default=10.0, ge=0)
     active_usable_quantity: float = Field(default=0.0, ge=0)
+    seasonal_tag: str = Field(default="None")
+    historical_monthly_avg: Optional[float] = Field(default=None, ge=0)
     batches: List[ActiveBatchInput] = Field(default_factory=list)
     sales_history: List[SalesPoint] = Field(default_factory=list)
 
@@ -71,6 +73,8 @@ class ProductPrediction(BaseModel):
     recommended_reorder_quantity: int
     prediction_source: str
     model_used: str
+    prediction_period: str = "Next 7 Days"
+    confidence_score: float = 0.75
     explanation: str
     forecast_horizon: List[HorizonPoint]
 

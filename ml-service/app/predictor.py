@@ -65,6 +65,15 @@ def _simulate_fefo_stockout(
     return stockout_day, round(projected_spoilage, 2)
 
 
+def _seasonal_multiplier(seasonal_tag: str) -> tuple[float, str]:
+    tag = (seasonal_tag or "None").strip()
+    if tag in ("Diwali", "Holi", "Festive"):
+        return 1.45, f"Festival demand uplift (+45% for {tag})"
+    if tag in ("Summer", "Winter", "Monsoon"):
+        return 1.2, f"Seasonal uplift (+20% for {tag})"
+    return 1.0, ""
+
+
 def predict_for_product(
     item: ProductPredictInput,
     bundle: Dict,
@@ -74,11 +83,25 @@ def predict_for_product(
 ) -> ProductPrediction:
     today = date.today()
     history = sorted(item.sales_history, key=lambda x: x.date)
+    seasonal_mult, seasonal_note = _seasonal_multiplier(item.seasonal_tag)
 
     # Cold-start guardrail (<14 days history -> honest rule fallback)
     if len(history) < 14:
         recent_vals = [p.units_sold for p in history[-7:]]
-        avg_daily = float(np.mean(recent_vals)) if recent_vals else max(1.0, item.min_stock_threshold / 5.0)
+        if recent_vals:
+            base_avg = float(np.mean(recent_vals))
+            fallback_reason = f"only {len(history)} day(s) of sales history (<14 required for ML)"
+            model_label = "MovingAverageFallback"
+        elif item.historical_monthly_avg is not None and item.historical_monthly_avg > 0:
+            base_avg = float(item.historical_monthly_avg) / 30.0
+            fallback_reason = f"user-provided historical monthly average ({item.historical_monthly_avg:.0f}/mo)"
+            model_label = "HistoricalAverageFallback"
+        else:
+            base_avg = max(1.0, item.min_stock_threshold / 5.0)
+            fallback_reason = "cold-start baseline (<14 days sales history)"
+            model_label = "MovingAverageFallback"
+
+        avg_daily = base_avg * seasonal_mult
         std_daily = float(np.std(recent_vals)) if len(recent_vals) > 1 else avg_daily * 0.25
         forecast_points = [
             HorizonPoint(
@@ -110,6 +133,7 @@ def predict_for_product(
             if item.active_usable_quantity <= rop
             else "LOW"
         )
+        season_suffix = f" {seasonal_note} applied." if seasonal_note else ""
         return ProductPrediction(
             product_id=item.product_id,
             sku=item.sku,
@@ -124,8 +148,10 @@ def predict_for_product(
             recommended_reorder_point=rop,
             recommended_reorder_quantity=rec_qty,
             prediction_source="rule_fallback",
-            model_used="MovingAverageFallback",
-            explanation=f"Rule-based fallback used because SKU has only {len(history)} day(s) of sales history (<14 required for ML).",
+            model_used=model_label,
+            prediction_period=f"Next {horizon_days} Days",
+            confidence_score=0.62 if recent_vals or item.historical_monthly_avg else 0.48,
+            explanation=f"Rule-based fallback used ({fallback_reason}), estimating {avg_daily:.1f} units/day.{season_suffix}",
             forecast_horizon=forecast_points,
         )
 
@@ -168,7 +194,7 @@ def predict_for_product(
             ]
         )[FEATURE_COLUMNS]
 
-        pred_val = max(0.2, float(demand_model.predict(row)[0]))
+        pred_val = max(0.2, float(demand_model.predict(row)[0]) * seasonal_mult)
         working_series.append(pred_val)
         forecast_points.append(
             HorizonPoint(
@@ -242,10 +268,14 @@ def predict_for_product(
         else " Stock covers the next 30 days."
     )
 
+    season_clause = f" Includes {seasonal_note}." if seasonal_note else ""
     explanation = (
         f"{model_name} forecasts {avg_pred_daily:.1f} units/day (7d avg: {recent_7:.1f}, {trend_phrase})."
-        f"{stockout_note}{spoilage_note}"
+        f"{season_clause}{stockout_note}{spoilage_note}"
     )
+
+    reg_mape = float(bundle["metadata"]["metrics"]["regression"].get("mape", 15.0))
+    confidence_score = round(max(0.5, min(0.96, 1.0 - (reg_mape / 100.0))), 2)
 
     return ProductPrediction(
         product_id=item.product_id,
@@ -262,6 +292,8 @@ def predict_for_product(
         recommended_reorder_quantity=rec_qty,
         prediction_source="ml_model",
         model_used=model_name,
+        prediction_period=f"Next {horizon_days} Days",
+        confidence_score=confidence_score,
         explanation=explanation,
         forecast_horizon=forecast_points,
     )

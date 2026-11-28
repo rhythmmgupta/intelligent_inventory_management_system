@@ -3,9 +3,13 @@ const WasteLog = require('../models/WasteLog');
 const ReorderRecommendation = require('../models/ReorderRecommendation');
 const MlModelRun = require('../models/MlModelRun');
 const AuditLog = require('../models/AuditLog');
+const PipelineRun = require('../models/PipelineRun');
 const StoreConfig = require('../models/StoreConfig');
 const AppError = require('../utils/AppError');
 const { recordSaleFEFO } = require('../services/fefoService');
+const { executeInventoryPipeline } = require('../services/pipelineService');
+const bcrypt = require('bcryptjs');
+const { seedDatabase } = require('../scripts/seedData');
 const {
   logWasteDisposal,
   getWasteAnalytics,
@@ -31,7 +35,42 @@ async function createSale(req, res, next) {
       saleDate: req.body.saleDate ? new Date(req.body.saleDate) : new Date(),
       req,
     });
-    return res.status(201).json({ sale });
+    const { pipelineRun } = await executeInventoryPipeline({
+      productId: req.body.productId,
+      triggerType: 'CART_CHECKOUT',
+      eventDetail: `Sold ${req.body.quantitySold} unit(s) via FEFO checkout`,
+      req,
+    });
+    return res.status(201).json({ sale, pipelineRun });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function checkoutCart(req, res, next) {
+  try {
+    const sales = [];
+    const pipelineRuns = [];
+
+    for (const line of req.body.items) {
+      const sale = await recordSaleFEFO({
+        productId: line.productId,
+        quantitySold: line.quantitySold,
+        unitSellingPrice: line.unitSellingPrice,
+        wasDiscounted: line.wasDiscounted,
+        req,
+      });
+      const { pipelineRun } = await executeInventoryPipeline({
+        productId: line.productId,
+        triggerType: 'CART_CHECKOUT',
+        eventDetail: `Cart checkout: sold ${line.quantitySold} unit(s) via FEFO`,
+        req,
+      });
+      sales.push(sale);
+      pipelineRuns.push(pipelineRun);
+    }
+
+    return res.status(201).json({ sales, pipelineRuns });
   } catch (err) {
     return next(err);
   }
@@ -305,19 +344,39 @@ async function retrainModels(req, res, next) {
 async function getDashboardSummary(req, res, next) {
   try {
     const nearExpiryDays = req.query.nearExpiryDays ? Number(req.query.nearExpiryDays) : null;
-    const { allItems, storeConfig } = await loadAllInventoryWithStock({ nearExpiryDays });
-    const [predictions, wasteAnalytics, recentActivity, latestModelRun] = await Promise.all([
-      predictForProducts(allItems, storeConfig),
-      getWasteAnalytics({ periodDays: 30 }),
-      AuditLog.find({ action: { $nin: ['LOGIN_SUCCESS', 'LOGIN_FAILED', 'LOGOUT'] } })
-        .sort({ timestamp: -1 })
-        .limit(12)
-        .lean(),
-      MlModelRun.findOne({ isActiveModel: true }).sort({ trainedAt: -1 }).lean(),
-    ]);
+    const { category, stockStatus, expiryStatus, seasonalTag, productStatus } = req.query;
+
+    const effectiveStockStatus =
+      stockStatus ||
+      (productStatus === 'low_stock' || productStatus === 'out_of_stock' ? productStatus : '');
+    const effectiveExpiryStatus =
+      expiryStatus ||
+      (productStatus === 'expired' || productStatus === 'near_expiry' || productStatus === 'fresh'
+        ? productStatus
+        : '');
+
+    const { items: filteredItems, allItems, storeConfig, filters } = await loadAllInventoryWithStock({
+      nearExpiryDays,
+      category,
+      stockStatus: effectiveStockStatus,
+      expiryStatus: effectiveExpiryStatus,
+      seasonalTag,
+    });
+
+    const [predictions, wasteAnalytics, recentActivity, recentPipelines, latestModelRun] =
+      await Promise.all([
+        predictForProducts(filteredItems, storeConfig),
+        getWasteAnalytics({ periodDays: 30, category: category || null }),
+        AuditLog.find({ action: { $nin: ['LOGIN_SUCCESS', 'LOGIN_FAILED', 'LOGOUT'] } })
+          .sort({ timestamp: -1 })
+          .limit(12)
+          .lean(),
+        PipelineRun.find().sort({ createdAt: -1 }).limit(10).lean(),
+        MlModelRun.findOne({ isActiveModel: true }).sort({ trainedAt: -1 }).lean(),
+      ]);
 
     const wasteRecommendations = await generateWasteRecommendations(
-      allItems,
+      filteredItems,
       predictions,
       storeConfig
     );
@@ -329,12 +388,14 @@ async function getDashboardSummary(req, res, next) {
     let lowStockCount = 0;
     let outOfStockCount = 0;
     let nearExpiryItemCount = 0;
+    let expiredItemCount = 0;
     let predictedStockoutCount = 0;
+    let predictedHighDemandCount = 0;
 
     const categoryMap = new Map();
     const reorderQueue = [];
 
-    for (const item of allItems) {
+    for (const item of filteredItems) {
       totalActiveStock += item.activeUsableQuantity;
       totalExpiredStock += item.expiredQuantity;
       totalNearExpiryStock += item.nearExpiryQuantity;
@@ -343,10 +404,18 @@ async function getDashboardSummary(req, res, next) {
       if (item.availabilityStatus === 'low_stock') lowStockCount += 1;
       if (item.availabilityStatus === 'out_of_stock') outOfStockCount += 1;
       if (item.nearExpiryQuantity > 0) nearExpiryItemCount += 1;
+      if (item.expiredQuantity > 0) expiredItemCount += 1;
 
       const pred = predictions[item.id];
       if (pred && pred.stockoutRisk === 'HIGH') {
         predictedStockoutCount += 1;
+      }
+      if (
+        pred &&
+        (pred.predictedDailyDemand >= Math.max(10, item.minStockThreshold * 0.5) ||
+          (item.seasonalTag && item.seasonalTag !== 'None'))
+      ) {
+        predictedHighDemandCount += 1;
       }
       if (pred && (pred.recommendedReorderQuantity > 0 || item.availabilityStatus !== 'in_stock')) {
         reorderQueue.push({
@@ -354,6 +423,7 @@ async function getDashboardSummary(req, res, next) {
           sku: item.sku,
           name: item.name,
           category: item.category,
+          seasonalTag: item.seasonalTag || 'None',
           unit: item.unit,
           activeUsableQuantity: item.activeUsableQuantity,
           minStockThreshold: item.minStockThreshold,
@@ -423,18 +493,22 @@ async function getDashboardSummary(req, res, next) {
 
     return res.json({
       kpis: {
-        totalProducts: allItems.length,
+        totalProducts: filteredItems.length,
+        totalCatalogProducts: allItems.length,
         totalPhysicalStock: Number(totalPhysicalStock.toFixed(2)),
         totalActiveStock: Number(totalActiveStock.toFixed(2)),
         totalExpiredStock: Number(totalExpiredStock.toFixed(2)),
         totalNearExpiryStock: Number(totalNearExpiryStock.toFixed(2)),
         nearExpiryItemCount,
+        expiredItemCount,
         lowStockCount,
         outOfStockCount,
         predictedStockoutCount,
+        predictedHighDemandCount,
         estimatedWasteUnits30d: wasteAnalytics.summary.totalQuantity,
         estimatedWasteLoss30d: wasteAnalytics.summary.totalLossAmount,
       },
+      filters,
       charts: {
         stockByCategory: Array.from(categoryMap.values()),
         wasteTrends: wasteAnalytics.trend,
@@ -444,6 +518,7 @@ async function getDashboardSummary(req, res, next) {
       reorderRecommendations: reorderQueue.slice(0, 8),
       wasteRecommendations: wasteRecommendations.slice(0, 6),
       recentActivity,
+      recentPipelines,
       modelSummary: latestModelRun,
       nearExpiryWindowDays:
         nearExpiryDays || storeConfig.defaultNearExpiryDays,
@@ -495,8 +570,59 @@ async function updateConfig(req, res, next) {
   }
 }
 
+// --- Pipeline & Demo ---
+async function runProductPipeline(req, res, next) {
+  try {
+    const result = await executeInventoryPipeline({
+      productId: req.params.productId,
+      triggerType: 'MANUAL_RUN',
+      eventDetail: 'Manual pipeline run triggered from UI',
+      req,
+    });
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function listPipelineRuns(req, res, next) {
+  try {
+    const limit = Math.min(50, Number(req.query.limit || 20));
+    const runs = await PipelineRun.find().sort({ createdAt: -1 }).limit(limit).lean();
+    return res.json({ runs });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function loadDemoScenarios(req, res, next) {
+  try {
+    const summary = await seedDatabase({ bcrypt, reset: true });
+    const { allItems } = await loadAllInventoryWithStock();
+    const diwaliSweet = allItems.find((i) => i.seasonalTag === 'Diwali') || allItems[0];
+    let pipelineRun = null;
+    if (diwaliSweet) {
+      const result = await executeInventoryPipeline({
+        productId: diwaliSweet._id,
+        triggerType: 'MANUAL_RUN',
+        eventDetail: `Demo scenario loaded & pipeline executed for ${diwaliSweet.name} (${diwaliSweet.seasonalTag})`,
+        req,
+      });
+      pipelineRun = result.pipelineRun;
+    }
+    return res.json({
+      message: 'Sweet-shop demo scenarios refreshed (Normal, Near-Expiry, Expired, Low-Stock, and Diwali Sweet).',
+      summary,
+      pipelineRun,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   createSale,
+  checkoutCart,
   listSales,
   createWasteLog,
   listWasteLogs,
@@ -509,6 +635,9 @@ module.exports = {
   getMlMetrics,
   retrainModels,
   getDashboardSummary,
+  runProductPipeline,
+  listPipelineRuns,
+  loadDemoScenarios,
   listAuditLogs,
   getConfig,
   updateConfig,

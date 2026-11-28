@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Play, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { BatchStatusBadge, StockStatusBadges } from '../components/StatusBadges';
+import InventoryPipelineViewer from '../components/InventoryPipelineViewer';
 import { formatINR } from '../utils/currency';
 
 const INITIAL_BATCH_FORM = {
@@ -10,10 +11,12 @@ const INITIAL_BATCH_FORM = {
   productId: '',
   sku: '',
   name: '',
-  category: 'Dairy',
-  unit: 'units',
+  category: 'Sweets',
+  unit: 'boxes',
   minStockThreshold: 15,
   reorderQuantity: 30,
+  seasonalTag: 'None',
+  historicalMonthlyAvg: '',
   batchNumber: '',
   quantity: 25,
   purchaseDate: new Date().toISOString().slice(0, 10),
@@ -27,17 +30,19 @@ const INITIAL_BATCH_FORM = {
 export default function InventoryPage() {
   const { isManagerOrAdmin } = useAuth();
   const [items, setItems] = useState([]);
-  const [filtersMeta, setFiltersMeta] = useState({ categories: [], suppliers: [] });
+  const [filtersMeta, setFiltersMeta] = useState({ categories: [], suppliers: [], seasonalTags: [] });
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
   const [supplier, setSupplier] = useState('');
   const [stockStatus, setStockStatus] = useState('');
   const [expiryStatus, setExpiryStatus] = useState('');
+  const [seasonalTag, setSeasonalTag] = useState('');
   const [nearExpiryDays, setNearExpiryDays] = useState(7);
   const [expanded, setExpanded] = useState({});
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [activePipeline, setActivePipeline] = useState(null);
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [batchForm, setBatchForm] = useState(INITIAL_BATCH_FORM);
@@ -55,11 +60,12 @@ export default function InventoryPage() {
       if (supplier) qs.set('supplier', supplier);
       if (stockStatus) qs.set('stockStatus', stockStatus);
       if (expiryStatus) qs.set('expiryStatus', expiryStatus);
+      if (seasonalTag) qs.set('seasonalTag', seasonalTag);
       qs.set('nearExpiryDays', String(nearExpiryDays));
 
       const res = await apiRequest(`/inventory?${qs.toString()}`);
       setItems(res.items || []);
-      setFiltersMeta(res.filters || { categories: [], suppliers: [] });
+      setFiltersMeta(res.filters || { categories: [], suppliers: [], seasonalTags: [] });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -70,7 +76,7 @@ export default function InventoryPage() {
   useEffect(() => {
     loadInventory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, category, supplier, stockStatus, expiryStatus, nearExpiryDays]);
+  }, [search, category, supplier, stockStatus, expiryStatus, seasonalTag, nearExpiryDays]);
 
   const handleAddSubmit = async (e) => {
     e.preventDefault();
@@ -97,6 +103,10 @@ export default function InventoryPage() {
               unit: batchForm.unit,
               minStockThreshold: batchForm.minStockThreshold,
               reorderQuantity: batchForm.reorderQuantity,
+              seasonalTag: batchForm.seasonalTag,
+              historicalMonthlyAvg: batchForm.historicalMonthlyAvg
+                ? Number(batchForm.historicalMonthlyAvg)
+                : null,
               batchNumber: batchForm.batchNumber,
               quantity: batchForm.quantity,
               purchaseDate: batchForm.purchaseDate,
@@ -107,13 +117,25 @@ export default function InventoryPage() {
               storeLocation: batchForm.storeLocation,
             };
 
-      await apiRequest('/inventory/batches', {
+      const res = await apiRequest('/inventory/batches', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       setShowAddModal(false);
       setBatchForm(INITIAL_BATCH_FORM);
-      setMessage('Inventory batch added successfully.');
+      setMessage('Inventory batch added and automated pipeline completed.');
+      if (res.pipelineRun) setActivePipeline(res.pipelineRun);
+      loadInventory();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleRunPipeline = async (productId) => {
+    setError('');
+    try {
+      const res = await apiRequest(`/pipeline/run/${productId}`, { method: 'POST' });
+      if (res.pipelineRun) setActivePipeline(res.pipelineRun);
       loadInventory();
     } catch (err) {
       setError(err.message);
@@ -214,9 +236,18 @@ export default function InventoryPage() {
 
       {message && <div className="alert alert-success">{message}</div>}
       {error && <div className="alert alert-error">{error}</div>}
+      {activePipeline && (
+        <InventoryPipelineViewer
+          pipelineRun={activePipeline}
+          onClose={() => setActivePipeline(null)}
+        />
+      )}
 
       <div className="card" style={{ marginBottom: 16 }}>
-        <div className="filters-bar" style={{ marginBottom: 0 }}>
+        <div
+          className="filters-bar"
+          style={{ marginBottom: 0, gridTemplateColumns: '2fr repeat(5, 1fr)' }}
+        >
           <input
             className="input"
             placeholder="Search by item name, SKU, batch number, or supplier..."
@@ -258,6 +289,18 @@ export default function InventoryPage() {
             <option value="near_expiry">Has Near-Expiry</option>
             <option value="expired">Has Expired</option>
             <option value="fresh">Fresh Only</option>
+          </select>
+          <select
+            className="select"
+            value={seasonalTag}
+            onChange={(e) => setSeasonalTag(e.target.value)}
+          >
+            <option value="">All Seasons/Festivals</option>
+            {['None', 'Diwali', 'Holi', 'Festive', 'Summer', 'Winter', 'Monsoon'].map((tag) => (
+              <option key={tag} value={tag}>
+                {tag === 'None' ? 'Regular (Non-Seasonal)' : tag}
+              </option>
+            ))}
           </select>
         </div>
       </div>
@@ -337,7 +380,15 @@ export default function InventoryPage() {
                           <StockStatusBadges labels={item.statusLabels} />
                         </td>
                         {isManagerOrAdmin && (
-                          <td>
+                          <td style={{ display: 'flex', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              title="Run automated inventory & ML pipeline"
+                              onClick={() => handleRunPipeline(item.id)}
+                            >
+                              <Play size={13} /> Pipeline
+                            </button>
                             <button
                               type="button"
                               className="btn btn-sm btn-danger"
@@ -442,6 +493,7 @@ export default function InventoryPage() {
         <div className="modal-backdrop">
           <div className="modal-card">
             <h3 style={{ marginTop: 0 }}>Add Inventory Item / Batch</h3>
+            {error && <div className="alert alert-error">{error}</div>}
             <form onSubmit={handleAddSubmit}>
               <div style={{ display: 'flex', gap: 10, marginBottom: 14 }}>
                 <button
@@ -552,6 +604,37 @@ export default function InventoryPage() {
                         required
                       />
                     </div>
+                    <div className="form-field">
+                      <label>Festival / Season (Optional)</label>
+                      <select
+                        className="select"
+                        value={batchForm.seasonalTag}
+                        onChange={(e) =>
+                          setBatchForm({ ...batchForm, seasonalTag: e.target.value })
+                        }
+                      >
+                        {['None', 'Diwali', 'Holi', 'Festive', 'Summer', 'Winter', 'Monsoon'].map(
+                          (tag) => (
+                            <option key={tag} value={tag}>
+                              {tag}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+                    <div className="form-field">
+                      <label>Historical Monthly Sales (Optional)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="e.g. 450 units/month"
+                        className="input"
+                        value={batchForm.historicalMonthlyAvg}
+                        onChange={(e) =>
+                          setBatchForm({ ...batchForm, historicalMonthlyAvg: e.target.value })
+                        }
+                      />
+                    </div>
                   </>
                 )}
 
@@ -576,7 +659,7 @@ export default function InventoryPage() {
                   />
                 </div>
                 <div className="form-field">
-                  <label>Purchase Date</label>
+                  <label>Manufacturing / Purchase Date</label>
                   <input
                     type="date"
                     className="input"
@@ -638,7 +721,14 @@ export default function InventoryPage() {
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
-                <button type="button" className="btn" onClick={() => setShowAddModal(false)}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setError('');
+                    setShowAddModal(false);
+                  }}
+                >
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary">

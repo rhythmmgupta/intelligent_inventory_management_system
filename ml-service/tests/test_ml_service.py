@@ -94,3 +94,43 @@ def test_train_and_predict_with_expiry_simulation_and_cold_start():
         assert cold_pred["prediction_source"] == "rule_fallback"
         assert cold_pred["stockout_risk"] == "HIGH"
         assert "fallback" in cold_pred["explanation"].lower()
+
+
+def test_diwali_festival_uplift_and_historical_monthly_avg():
+    today = date.today()
+    with TestClient(app) as client:
+        resp = client.post(
+            "/predict/stockout-risk",
+            json={
+                "horizon_days": 7,
+                "target_cover_days": 10,
+                "safety_z_score": 1.28,
+                "products": [
+                    {
+                        "product_id": "diwali-1",
+                        "sku": "SWT-01",
+                        "name": "Kaju Katli 500g",
+                        "category": "Sweets",
+                        "selling_price": 520.0,
+                        "lead_time_days": 2,
+                        "min_stock_threshold": 15.0,
+                        "active_usable_quantity": 20.0,
+                        "seasonal_tag": "Diwali",
+                        "historical_monthly_avg": 300.0,
+                        "batches": [
+                            {
+                                "remaining_quantity": 20.0,
+                                "expiry_date": (today + timedelta(days=12)).isoformat(),
+                            }
+                        ],
+                        "sales_history": [],
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 200
+        pred = resp.json()["predictions"][0]
+        # 300/30 = 10/day baseline * 1.45 Diwali uplift = 14.5/day
+        assert pred["predicted_daily_demand"] == 14.5
+        assert "Diwali" in pred["explanation"]
+        assert pred["recommended_reorder_quantity"] > 0

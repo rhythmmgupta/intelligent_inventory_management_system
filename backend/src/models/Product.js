@@ -20,6 +20,12 @@ const productSchema = new mongoose.Schema(
     nearExpiryWindowDays: { type: Number, required: true, min: 1, max: 90, default: 7 },
     shelfLifeDays: { type: Number, min: 1, max: 1095, default: 14 },
     storeLocation: { type: String, required: true, trim: true, maxlength: 80, default: 'Aisle 1' },
+    seasonalTag: {
+      type: String,
+      enum: ['None', 'Diwali', 'Holi', 'Festive', 'Summer', 'Winter', 'Monsoon'],
+      default: 'None',
+    },
+    historicalMonthlyAvg: { type: Number, min: 0, default: null },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }

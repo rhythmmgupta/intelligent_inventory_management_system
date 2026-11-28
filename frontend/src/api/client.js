@@ -51,7 +51,14 @@ export async function apiRequest(path, options = {}) {
   const data = text ? JSON.parse(text) : {};
 
   if (!response.ok) {
-    const err = new Error(data.error || `Request failed (${response.status})`);
+    let detailMsg = '';
+    if (data.details && typeof data.details === 'object') {
+      const parts = Object.entries(data.details)
+        .map(([field, msgs]) => `${field}: ${Array.isArray(msgs) ? msgs.join(', ') : msgs}`)
+        .filter(Boolean);
+      if (parts.length > 0) detailMsg = ` (${parts.join(' | ')})`;
+    }
+    const err = new Error(`${data.error || `Request failed (${response.status})`}${detailMsg}`);
     err.status = response.status;
     err.details = data.details;
     throw err;

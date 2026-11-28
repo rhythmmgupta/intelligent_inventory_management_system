@@ -12,22 +12,38 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertTriangle, ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Play, RefreshCw, Sparkles } from 'lucide-react';
 import { apiRequest } from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import InventoryPipelineViewer from '../components/InventoryPipelineViewer';
 import { formatINR } from '../utils/currency';
 
 export default function DashboardPage() {
+  const { isManagerOrAdmin } = useAuth();
   const [data, setData] = useState(null);
   const [nearExpiryDays, setNearExpiryDays] = useState(7);
+  const [category, setCategory] = useState('');
+  const [seasonalTag, setSeasonalTag] = useState('');
+  const [stockStatus, setStockStatus] = useState('');
+  const [expiryStatus, setExpiryStatus] = useState('');
   const [actionTab, setActionTab] = useState('reorders');
+  const [selectedPipeline, setSelectedPipeline] = useState(null);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoMessage, setDemoMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadDashboard = async (windowDays = nearExpiryDays) => {
+  const loadDashboard = async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await apiRequest(`/dashboard/summary?nearExpiryDays=${windowDays}`);
+      const qs = new URLSearchParams({ nearExpiryDays: String(nearExpiryDays) });
+      if (category) qs.set('category', category);
+      if (seasonalTag) qs.set('seasonalTag', seasonalTag);
+      if (stockStatus) qs.set('stockStatus', stockStatus);
+      if (expiryStatus) qs.set('expiryStatus', expiryStatus);
+
+      const res = await apiRequest(`/dashboard/summary?${qs.toString()}`);
       setData(res);
     } catch (err) {
       setError(err.message);
@@ -37,16 +53,39 @@ export default function DashboardPage() {
   };
 
   useEffect(() => {
-    loadDashboard(nearExpiryDays);
+    loadDashboard();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nearExpiryDays]);
+  }, [nearExpiryDays, category, seasonalTag, stockStatus, expiryStatus]);
+
+  const handleLoadDemo = async () => {
+    setDemoLoading(true);
+    setDemoMessage('');
+    setError('');
+    try {
+      const res = await apiRequest('/demo/load-scenarios', { method: 'POST' });
+      setDemoMessage(res.message);
+      if (res.pipelineRun) setSelectedPipeline(res.pipelineRun);
+      await loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDemoLoading(false);
+    }
+  };
 
   if (loading && !data) return <div className="card">Loading store operations dashboard...</div>;
   if (error && !data) return <div className="alert alert-error">{error}</div>;
   if (!data) return null;
 
-  const { kpis, charts, reorderRecommendations, wasteRecommendations, recentActivity, modelSummary } =
-    data;
+  const {
+    kpis,
+    filters = { categories: [], seasonalTags: [] },
+    charts,
+    reorderRecommendations,
+    wasteRecommendations,
+    recentPipelines = [],
+    modelSummary,
+  } = data;
 
   return (
     <div>
@@ -54,53 +93,128 @@ export default function DashboardPage() {
         <div>
           <h1 className="page-title">Store Overview</h1>
           <p className="page-subtitle">
-            Active stock, expiry alerts, waste trends, and ML reorder outlook
+            Active stock, expiry alerts, automated ML pipeline, and waste trends
           </p>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <label htmlFor="near-window" style={{ fontSize: '0.82rem', fontWeight: 600 }}>
-            Expiry Alert Window:
-          </label>
-          <select
-            id="near-window"
-            className="select"
-            style={{ width: 115 }}
-            value={nearExpiryDays}
-            onChange={(e) => setNearExpiryDays(Number(e.target.value))}
-          >
-            <option value={3}>3 days</option>
-            <option value={7}>7 days</option>
-            <option value={14}>14 days</option>
-            <option value={30}>30 days</option>
-          </select>
-          <button type="button" className="btn" onClick={() => loadDashboard(nearExpiryDays)}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {isManagerOrAdmin && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={demoLoading}
+              onClick={handleLoadDemo}
+            >
+              <Sparkles size={15} />
+              {demoLoading ? 'Loading Demo...' : 'Demo Mode: Sweet Shop Scenarios'}
+            </button>
+          )}
+          <Link to="/inventory" className="btn">
+            <Play size={14} /> Add Product & Run Pipeline
+          </Link>
+          <button type="button" className="btn" onClick={loadDashboard}>
             <RefreshCw size={15} /> Refresh
           </button>
         </div>
       </div>
 
+      {demoMessage && <div className="alert alert-success">{demoMessage}</div>}
       {error && <div className="alert alert-error">{error}</div>}
+
+      {selectedPipeline && (
+        <InventoryPipelineViewer
+          pipelineRun={selectedPipeline}
+          onClose={() => setSelectedPipeline(null)}
+        />
+      )}
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div
+          className="filters-bar"
+          style={{ marginBottom: 0, gridTemplateColumns: 'repeat(5, 1fr)' }}
+        >
+          <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
+            <option value="">All Categories</option>
+            {(filters.categories || []).map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="select"
+            value={seasonalTag}
+            onChange={(e) => setSeasonalTag(e.target.value)}
+          >
+            <option value="">All Festivals / Seasons</option>
+            {['None', 'Diwali', 'Holi', 'Festive', 'Summer', 'Winter', 'Monsoon'].map((tag) => (
+              <option key={tag} value={tag}>
+                {tag === 'None' ? 'Regular Items' : tag}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="select"
+            value={stockStatus}
+            onChange={(e) => setStockStatus(e.target.value)}
+          >
+            <option value="">All Stock Statuses</option>
+            <option value="in_stock">In Stock</option>
+            <option value="low_stock">Low Stock</option>
+            <option value="out_of_stock">Out of Stock</option>
+          </select>
+
+          <select
+            className="select"
+            value={expiryStatus}
+            onChange={(e) => setExpiryStatus(e.target.value)}
+          >
+            <option value="">All Expiry States</option>
+            <option value="fresh">Valid / Active</option>
+            <option value="near_expiry">Near Expiry</option>
+            <option value="expired">Expired</option>
+          </select>
+
+          <select
+            className="select"
+            value={nearExpiryDays}
+            onChange={(e) => setNearExpiryDays(Number(e.target.value))}
+          >
+            <option value={3}>Expiry Window: 3 days</option>
+            <option value={7}>Expiry Window: 7 days</option>
+            <option value={14}>Expiry Window: 14 days</option>
+            <option value={30}>Expiry Window: 30 days</option>
+          </select>
+        </div>
+      </div>
 
       <div className="kpi-grid">
         <div className="card">
-          <div className="kpi-label">Active Usable Stock</div>
+          <div className="kpi-label">Total Products</div>
+          <div className="kpi-value">{kpis.totalProducts}</div>
+          <div className="kpi-meta">{kpis.totalPhysicalStock} physical units</div>
+        </div>
+
+        <div className="card">
+          <div className="kpi-label">Available Active Stock</div>
           <div className="kpi-value" style={{ color: '#0f766e' }}>
             {kpis.totalActiveStock}
           </div>
-          <div className="kpi-meta">{kpis.totalPhysicalStock} total physical units</div>
+          <div className="kpi-meta">Excludes expired stock</div>
         </div>
 
         <div className="card">
-          <div className="kpi-label">Expired Stock</div>
+          <div className="kpi-label">Expired Products</div>
           <div className="kpi-value" style={{ color: '#dc2626' }}>
-            {kpis.totalExpiredStock}
+            {kpis.expiredItemCount ?? 0} SKUs
           </div>
-          <div className="kpi-meta">Excluded from active stock</div>
+          <div className="kpi-meta">{kpis.totalExpiredStock} expired units</div>
         </div>
 
         <div className="card">
-          <div className="kpi-label">Near-Expiry Items</div>
+          <div className="kpi-label">Near-Expiry Products</div>
           <div className="kpi-value" style={{ color: '#d97706' }}>
             {kpis.nearExpiryItemCount} SKUs
           </div>
@@ -110,22 +224,23 @@ export default function DashboardPage() {
         </div>
 
         <div className="card">
-          <div className="kpi-label">Low / Out of Stock</div>
+          <div className="kpi-label">Restocking Needed</div>
           <div className="kpi-value" style={{ color: '#b45309' }}>
-            {kpis.lowStockCount + kpis.outOfStockCount}
+            {reorderRecommendations.length}
           </div>
           <div className="kpi-meta">
-            {kpis.lowStockCount} low · {kpis.outOfStockCount} out of stock
+            {kpis.lowStockCount} low · {kpis.outOfStockCount} out
           </div>
         </div>
 
         <div className="card">
-          <div className="kpi-label">Predicted Stockouts</div>
+          <div className="kpi-label">High-Demand / Stockout</div>
           <div className="kpi-value" style={{ color: '#1d4ed8' }}>
-            {kpis.predictedStockoutCount} SKUs
+            {kpis.predictedHighDemandCount ?? kpis.predictedStockoutCount} SKUs
           </div>
           <div className="kpi-meta">
-            {modelSummary ? modelSummary.selectedDemandAlgorithm : 'Demand engine active'}
+            {kpis.predictedStockoutCount} stockout risk ·{' '}
+            {modelSummary ? modelSummary.selectedDemandAlgorithm : 'ML Active'}
           </div>
         </div>
 
@@ -228,7 +343,7 @@ export default function DashboardPage() {
                 className={`btn btn-sm ${actionTab === 'waste' ? 'btn-primary' : ''}`}
                 onClick={() => setActionTab('waste')}
               >
-                <AlertTriangle size={13} /> Waste Actions ({wasteRecommendations.length})
+                <AlertTriangle size={13} /> Recommendations ({wasteRecommendations.length})
               </button>
             </div>
             <Link
@@ -323,36 +438,60 @@ export default function DashboardPage() {
 
         <div className="card">
           <h3 className="section-title">
-            <span>Recent Inventory Activity</span>
+            <span>Recent Automated Pipeline Activity</span>
             <Link
               to="/inventory"
               style={{ fontSize: '0.8rem', color: '#0f766e', textDecoration: 'none' }}
             >
-              View Stock →
+              View Inventory →
             </Link>
           </h3>
-          {recentActivity.length === 0 ? (
+          {recentPipelines.length === 0 ? (
             <div style={{ color: '#64748b', fontSize: '0.85rem' }}>
-              No recent stock movements recorded yet.
+              Add a product, checkout a cart, or click Demo Mode above to see live pipeline runs.
             </div>
           ) : (
             <div>
-              {recentActivity.slice(0, 6).map((act) => (
+              {recentPipelines.slice(0, 6).map((run) => (
                 <div
-                  key={act._id}
+                  key={run._id}
                   style={{
                     padding: '9px 0',
                     borderBottom: '1px solid #e2e8f0',
                     fontSize: '0.84rem',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
-                    <span className="badge badge-slate">{act.action.replaceAll('_', ' ')}</span>
-                    <span style={{ fontSize: '0.74rem', color: '#64748b' }}>
-                      {new Date(act.timestamp).toLocaleString('en-IN')}
-                    </span>
+                  <div>
+                    <div>
+                      <strong>{run.productName}</strong>{' '}
+                      <span
+                        className={`badge ${
+                          run.overallStatus === 'completed'
+                            ? 'badge-green'
+                            : run.overallStatus === 'warning'
+                            ? 'badge-amber'
+                            : 'badge-red'
+                        }`}
+                      >
+                        {run.overallStatus}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                      {run.triggerType.replaceAll('_', ' ')} ·{' '}
+                      {new Date(run.createdAt).toLocaleString('en-IN')}
+                    </div>
                   </div>
-                  <div style={{ color: '#1e293b' }}>{act.summary}</div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setSelectedPipeline(run)}
+                  >
+                    Inspect
+                  </button>
                 </div>
               ))}
             </div>

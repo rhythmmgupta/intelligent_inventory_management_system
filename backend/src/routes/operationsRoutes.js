@@ -4,6 +4,7 @@ const { authenticate, requireRole } = require('../middleware/auth');
 const { validateBody } = require('../middleware/validate');
 const {
   recordSaleSchema,
+  cartCheckoutSchema,
   logWasteSchema,
   updateReorderStatusSchema,
   updateConfigSchema,
@@ -13,9 +14,10 @@ const router = express.Router();
 
 router.use(authenticate);
 
-// Sales (FEFO)
+// Sales (FEFO) & Cart Checkout
 router.get('/sales', ops.listSales);
 router.post('/sales', validateBody(recordSaleSchema), ops.createSale);
+router.post('/sales/checkout', validateBody(cartCheckoutSchema), ops.checkoutCart);
 
 // Waste & Reduction
 router.get('/waste', ops.listWasteLogs);
@@ -40,6 +42,11 @@ router.post('/predictions/retrain', requireRole('admin', 'manager'), ops.retrain
 
 // Dashboard
 router.get('/dashboard/summary', ops.getDashboardSummary);
+
+// Automated Inventory Pipeline & Demo Mode
+router.get('/pipeline/runs', ops.listPipelineRuns);
+router.post('/pipeline/run/:productId', ops.runProductPipeline);
+router.post('/demo/load-scenarios', requireRole('admin', 'manager'), ops.loadDemoScenarios);
 
 // Admin & Audit
 router.get('/audit-logs', requireRole('admin', 'manager'), ops.listAuditLogs);

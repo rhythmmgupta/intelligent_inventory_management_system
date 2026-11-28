@@ -11,6 +11,7 @@ const WasteLog = require('../models/WasteLog');
 const ReorderRecommendation = require('../models/ReorderRecommendation');
 const MlModelRun = require('../models/MlModelRun');
 const AuditLog = require('../models/AuditLog');
+const PipelineRun = require('../models/PipelineRun');
 const { seedDatabase } = require('./seedData');
 
 /**
@@ -31,6 +32,7 @@ async function initDatabase() {
     ReorderRecommendation.syncIndexes(),
     MlModelRun.syncIndexes(),
     AuditLog.syncIndexes(),
+    PipelineRun.syncIndexes(),
   ]);
 
   await StoreConfig.findOneAndUpdate(

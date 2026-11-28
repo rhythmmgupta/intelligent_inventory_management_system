@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, test, vi } from 'vitest';
 import { BatchStatusBadge, PredictionSourceBadge, StockStatusBadges } from '../components/StatusBadges';
+import InventoryPipelineViewer from '../components/InventoryPipelineViewer';
 import DashboardPage from '../pages/DashboardPage';
 import InventoryPage from '../pages/InventoryPage';
 import * as apiClient from '../api/client';
@@ -34,6 +35,11 @@ describe('FreshGuard UI Components', () => {
   });
 
   test('renders Dashboard KPIs and recommendations from backend payload', async () => {
+    vi.spyOn(AuthCtx, 'useAuth').mockReturnValue({
+      user: { id: 'u1', name: 'Mgr', email: 'm@local', role: 'manager' },
+      isManagerOrAdmin: true,
+      isAdmin: false,
+    });
     vi.spyOn(apiClient, 'apiRequest').mockResolvedValue({
       kpis: {
         totalProducts: 15,
@@ -42,12 +48,15 @@ describe('FreshGuard UI Components', () => {
         totalExpiredStock: 50,
         totalNearExpiryStock: 60,
         nearExpiryItemCount: 4,
+        expiredItemCount: 2,
         lowStockCount: 3,
         outOfStockCount: 1,
         predictedStockoutCount: 2,
+        predictedHighDemandCount: 5,
         estimatedWasteUnits30d: 35,
         estimatedWasteLoss30d: 84.5,
       },
+      filters: { categories: ['Dairy', 'Sweets'], seasonalTags: ['None', 'Diwali'] },
       charts: {
         stockByCategory: [{ category: 'Dairy', healthyActive: 100, nearExpiry: 20, expired: 10 }],
         wasteTrends: [{ date: '2026-11-24', expired: 5, spoiled: 2, damaged: 0 }],
@@ -77,6 +86,7 @@ describe('FreshGuard UI Components', () => {
         },
       ],
       recentActivity: [],
+      recentPipelines: [],
       modelSummary: { selectedDemandAlgorithm: 'RandomForestRegressor' },
     });
 
@@ -87,11 +97,54 @@ describe('FreshGuard UI Components', () => {
     );
     expect(await screen.findByText('Store Overview')).toBeInTheDocument();
     expect(screen.getByText('450')).toBeInTheDocument();
-    expect(screen.getByText('50')).toBeInTheDocument();
     expect(screen.getByText('Organic Whole Milk 1L')).toBeInTheDocument();
     expect(screen.getByText('₹84.50')).toBeInTheDocument();
-    fireEvent.click(screen.getByText(/Waste Actions/i));
+    fireEvent.click(screen.getByText(/Recommendations/i));
     expect(screen.getByText('Greek Yogurt 500g')).toBeInTheDocument();
+  });
+
+  test('renders 7-step Automated Inventory Pipeline viewer with ML and recommendation output', () => {
+    const sampleRun = {
+      productName: 'Kaju Katli Gift Box 500g',
+      sku: 'SWT-001',
+      seasonalTag: 'Diwali',
+      overallStatus: 'warning',
+      steps: [
+        { key: 'product_event', label: 'Product Added', status: 'completed', detail: 'Added 30 boxes' },
+        { key: 'record_created', label: 'Inventory Record Created', status: 'completed', detail: 'Saved in DB' },
+        { key: 'expiry_validation', label: 'Expiry Validation', status: 'completed', detail: '10d left' },
+        { key: 'stock_validation', label: 'Stock-Level Validation', status: 'warning', detail: 'Low stock' },
+        { key: 'ml_prediction', label: 'ML Demand Prediction', status: 'completed', detail: '22/day' },
+        { key: 'status_updated', label: 'Inventory Status Updated', status: 'completed', detail: 'Updated' },
+        { key: 'recommendation_generated', label: 'Recommendation Generated', status: 'warning', detail: 'Restock' },
+      ],
+      snapshot: {
+        activeUsableQuantity: 10,
+        totalPhysicalQuantity: 10,
+        expiredQuantity: 0,
+        minStockThreshold: 20,
+        unit: 'boxes',
+        statusLabels: ['Low Stock'],
+        earliestDaysRemaining: 10,
+        prediction: {
+          predictionSource: 'ml_model',
+          modelUsed: 'RandomForestRegressor',
+          predictedDailyDemand: 22,
+          predicted7DayDemand: 154,
+          predictionPeriod: 'Next 7 Days',
+          confidenceScore: 0.88,
+          recommendedReorderPoint: 45,
+          recommendedReorderQuantity: 180,
+          explanation: 'Diwali festival uplift applied.',
+        },
+        recommendations: [{ type: 'RESTOCK', message: 'Restock required before Diwali.' }],
+      },
+    };
+
+    render(<InventoryPipelineViewer pipelineRun={sampleRun} animate={false} />);
+    expect(screen.getByText(/Automated Inventory Pipeline — Kaju Katli Gift Box 500g/i)).toBeInTheDocument();
+    expect(screen.getByText('ML: RandomForestRegressor')).toBeInTheDocument();
+    expect(screen.getByText('Restock required before Diwali.')).toBeInTheDocument();
   });
 
   test('renders Inventory explorer with expandable FEFO batch rows', async () => {

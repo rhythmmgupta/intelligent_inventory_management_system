@@ -8,10 +8,11 @@ const { toDateOnlyUTC } = require('../utils/dateUtils');
 const { loadAllInventoryWithStock, getStoreConfig } = require('../services/inventoryQueryService');
 const { aggregateProductStock } = require('../services/stockService');
 const { recordAudit } = require('../services/auditService');
+const { executeInventoryPipeline } = require('../services/pipelineService');
 
 async function listInventory(req, res, next) {
   try {
-    const { search, category, supplier, stockStatus, expiryStatus, nearExpiryDays } = req.query;
+    const { search, category, supplier, stockStatus, expiryStatus, seasonalTag, nearExpiryDays } = req.query;
     const data = await loadAllInventoryWithStock({
       nearExpiryDays,
       search,
@@ -19,6 +20,7 @@ async function listInventory(req, res, next) {
       supplier,
       stockStatus,
       expiryStatus,
+      seasonalTag,
     });
 
     return res.json({
@@ -124,6 +126,8 @@ async function createBatchOrProduct(req, res, next) {
         nearExpiryWindowDays: payload.nearExpiryWindowDays ?? 7,
         shelfLifeDays: payload.shelfLifeDays ?? 14,
         storeLocation: payload.storeLocation,
+        seasonalTag: payload.seasonalTag || 'None',
+        historicalMonthlyAvg: payload.historicalMonthlyAvg ?? null,
       });
     }
 
@@ -161,7 +165,14 @@ async function createBatchOrProduct(req, res, next) {
       metadata: { productId: product._id.toString(), expiryDate: payload.expiryDate },
     });
 
-    return res.status(201).json({ product, batch });
+    const { item, pipelineRun } = await executeInventoryPipeline({
+      productId: product._id,
+      triggerType: 'PRODUCT_ADDED',
+      eventDetail: `Added ${batch.initialQuantity} ${product.unit} of ${product.name} (Batch ${batch.batchNumber}, Exp ${payload.expiryDate})`,
+      req,
+    });
+
+    return res.status(201).json({ product, batch, item, pipelineRun });
   } catch (err) {
     return next(err);
   }
@@ -184,7 +195,14 @@ async function updateProduct(req, res, next) {
       metadata: req.body,
     });
 
-    return res.json({ product });
+    const { item, pipelineRun } = await executeInventoryPipeline({
+      productId: product._id,
+      triggerType: 'PRODUCT_UPDATED',
+      eventDetail: `Updated product metadata/thresholds for ${product.name}`,
+      req,
+    });
+
+    return res.json({ product, item, pipelineRun });
   } catch (err) {
     return next(err);
   }
@@ -211,7 +229,14 @@ async function updateBatch(req, res, next) {
       metadata: req.body,
     });
 
-    return res.json({ batch });
+    const { item, pipelineRun } = await executeInventoryPipeline({
+      productId: batch.productId,
+      triggerType: 'PRODUCT_UPDATED',
+      eventDetail: `Updated batch ${batch.batchNumber} (qty=${batch.remainingQuantity})`,
+      req,
+    });
+
+    return res.json({ batch, item, pipelineRun });
   } catch (err) {
     return next(err);
   }
