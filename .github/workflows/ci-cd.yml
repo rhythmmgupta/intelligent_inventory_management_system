@@ -198,7 +198,7 @@ jobs:
           docker build -t "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-frontend:${IMAGE_TAG}" ./frontend
 
       - name: Trivy scan backend image (fail on CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-backend:${{ github.sha }}"
           format: table
@@ -207,7 +207,7 @@ jobs:
           severity: CRITICAL
 
       - name: Trivy scan ML image (fail on CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-ml:${{ github.sha }}"
           format: table
@@ -216,7 +216,7 @@ jobs:
           severity: CRITICAL
 
       - name: Trivy scan frontend image (fail on CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-frontend:${{ github.sha }}"
           format: table
