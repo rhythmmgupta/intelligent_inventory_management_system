@@ -79,3 +79,17 @@ cd ml-service && . .venv/bin/activate && pytest -v --cov=app
 1. Open **Store Overview** (`http://localhost`) and click **Demo Mode: Sweet Shop Scenarios** to load Normal, Near-Expiry, Expired, Low-Stock, and Diwali Sweet (`Kaju Katli Gift Box 500g`) items and immediately inspect the 7-step pipeline.
 2. Go to **Inventory & FEFO**, click **Add Item / Batch**, enter a new sweet (e.g., `Rasgulla Tin`, `Diwali` tag, expiry date, quantity), and watch the live 7-step pipeline run automatically on save.
 3. Go to **Cart, Checkout & FEFO**, add items to the cart, click **Checkout Cart**, and watch FEFO batch deduction + the post-checkout ML pipeline update stock levels and restocking recommendations.
+
+## 10. GitHub Actions CI/CD Setup (Recommended Over Self-Hosted Jenkins)
+
+The workflow in [ci-cd.yml](file:///Users/rhythmgupta/Documents/projects/cicd%20project/.github/workflows/ci-cd.yml) runs all secret scans, tests, SonarCloud/SonarQube quality gates, Docker builds, Trivy CVE gates, AWS EC2 deployment, smoke tests, and automated/manual rollback on GitHub-hosted runners.
+
+1. **Repository Secrets** (`GitHub → Settings → Secrets and variables → Actions → Secrets`):
+   - `DOCKERHUB_USERNAME` & `DOCKERHUB_TOKEN`
+   - `EC2_HOST` (App EC2 IP), `EC2_USER` (`ubuntu`), `EC2_SSH_KEY` (full `.pem` key)
+   - `SONAR_TOKEN` (from SonarCloud or your SonarQube server)
+2. **Repository Variables** (`Actions → Variables`):
+   - `SONAR_ORG` (your SonarCloud organization key)
+   - `SONAR_PROJECT_KEY` (your SonarCloud project key)
+   - *(Optional)* `SONAR_HOST_URL` (defaults to `https://sonarcloud.io` if omitted)
+3. **App EC2 Preparation:** Ensure Docker + Docker Compose are installed, inbound ports `80` and `22` are open, and `/opt/freshguard-inventory/.env.prod` exists (copied from `.env.example` with a strong `JWT_SECRET`).
