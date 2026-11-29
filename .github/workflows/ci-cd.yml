@@ -197,32 +197,17 @@ jobs:
           docker build -t "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-ml:${IMAGE_TAG}" ./ml-service
           docker build -t "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-frontend:${IMAGE_TAG}" ./frontend
 
-      - name: Trivy scan backend image (fail on CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-backend:${{ github.sha }}"
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL
-
-      - name: Trivy scan ML image (fail on CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-ml:${{ github.sha }}"
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL
-
-      - name: Trivy scan frontend image (fail on CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-frontend:${{ github.sha }}"
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL
+      - name: Trivy scan all 3 images (fail on CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+            --exit-code 1 --ignore-unfixed --severity CRITICAL \
+            "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-backend:${IMAGE_TAG}"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+            --exit-code 1 --ignore-unfixed --severity CRITICAL \
+            "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-ml:${IMAGE_TAG}"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+            --exit-code 1 --ignore-unfixed --severity CRITICAL \
+            "${{ secrets.DOCKERHUB_USERNAME }}/freshguard-frontend:${IMAGE_TAG}"
 
       - name: Login to Docker Hub
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
